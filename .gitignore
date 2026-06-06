@@ -1,0 +1,4 @@
+config.yaml
+.backups/
+*.tmp
+.DS_Store

@@ -1,0 +1,65 @@
+llm:
+  provider: openai
+  model: deepseek-v4-flash
+  api_key: ""
+  base_url: https://api.deepseek.com
+  max_tokens: 8192
+  temperature: 0.7
+  top_p: 1.0
+  timeout_sec: 60
+  max_retries: 3
+
+agent:
+  max_steps: 25
+  max_cost_usd: 5.0
+  context_window: 65536
+  default_agent: simple
+
+memory:
+  l1_enabled: true
+  l1_threshold: 0.8
+  l2_enabled: false
+  session_dir: ./sessions
+  l3_enabled: false
+  todo_dir: ./memory/todos
+  l4_enabled: false
+  devlog_dir: ./memory/devlogs
+  l6_enabled: false
+  trace_dir: ./traces
+
+compression:
+  l3_enabled: true
+  l4_enabled: false
+  l5_enabled: false
+  max_retries: 3
+  l4_model: ""
+
+tools:
+  defer_threshold: 15
+  max_result_chars: 100000
+  backup_dir: ./.backups
+  circuit_breaker:
+    enabled: true
+    max_failures: 3
+    reset_sec: 30
+
+mcp:
+  enabled: false
+  servers: []
+
+plugin:
+  enabled: false
+  dir: ./plugins
+  blocked_plugins: []
+
+cron:
+  enabled: false
+
+hook:
+  enabled: false
+  timeout_sec: 5
+
+permission:
+  mode: default
+  always_allow: []
+  always_deny: []
