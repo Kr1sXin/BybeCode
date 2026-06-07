@@ -8,11 +8,13 @@ import (
 
 	"github.com/xiaoxin/babycode/internal/agent"
 	"github.com/xiaoxin/babycode/internal/circuitbreaker"
+	"github.com/xiaoxin/babycode/internal/command"
 	"github.com/xiaoxin/babycode/internal/config"
 	"github.com/xiaoxin/babycode/internal/executor"
 	"github.com/xiaoxin/babycode/internal/llm"
 	"github.com/xiaoxin/babycode/internal/memory"
 	"github.com/xiaoxin/babycode/internal/permission"
+	"github.com/xiaoxin/babycode/internal/session"
 	"github.com/xiaoxin/babycode/internal/tools"
 	"github.com/xiaoxin/babycode/internal/trace"
 )
@@ -66,13 +68,45 @@ func main() {
 	tracer, _ := trace.NewLogger(cfg.Memory.TraceDir, fmt.Sprintf("session-%d", time.Now().Unix()))
 	defer tracer.Close()
 
+	var sessionStore *session.Store
+	if cfg.Memory.SessionDir != "" {
+		sessionStore = session.NewStore(cfg.Memory.SessionDir)
+	}
+
 	ag := agent.NewReActAgent(
 		llmAdapter, registry, hm, compressor,
 		breaker, exec, checker, tracer,
+		sessionStore,
 		cfg.Agent, cfg.LLM, cfg.Memory,
 	)
 
 	fmt.Println("BabyCode ReAct Agent 已启动。输入消息，输入 /quit 退出。")
+
+	cmdReg := command.NewRegistry()
+	cmdReg.Register(command.Command{
+		Name:        "session",
+		Description: "会话管理 (save <name> | list)",
+		Handler: func(args []string) (string, error) {
+			if len(args) == 0 {
+				return "用法: /session save <name> 或 /session list", nil
+			}
+			switch args[0] {
+			case "save":
+				if len(args) < 2 {
+					return "", fmt.Errorf("用法: /session save <name>")
+				}
+				path, err := ag.SaveSession(args[1])
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("会话已保存: %s", path), nil
+			case "list":
+				return "会话列表功能需要 Phase 3 支持", nil
+			default:
+				return "未知子命令", nil
+			}
+		},
+	})
 
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
@@ -87,6 +121,17 @@ func main() {
 		if input == "/quit" || input == "/exit" {
 			fmt.Println("退出。")
 			break
+		}
+
+		// 优先路由 Slash Command
+		isCmd, output, err := cmdReg.Execute(input)
+		if isCmd {
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "命令错误: %v\n", err)
+			} else {
+				fmt.Println(output)
+			}
+			continue
 		}
 
 		result, err := ag.Run(input, nil)
