@@ -10,6 +10,7 @@ import (
 	"github.com/xiaoxin/babycode/internal/llm"
 	"github.com/xiaoxin/babycode/internal/memory"
 	"github.com/xiaoxin/babycode/internal/permission"
+	"github.com/xiaoxin/babycode/internal/session"
 	"github.com/xiaoxin/babycode/internal/tools"
 	"github.com/xiaoxin/babycode/internal/trace"
 	"github.com/xiaoxin/babycode/internal/types"
@@ -65,17 +66,18 @@ type filteredTask struct {
 }
 
 type ReActAgent struct {
-	adapter    *llm.Adapter
-	registry   *tools.ToolRegistry
-	history    *memory.HistoryManager
-	compressor *memory.Compressor
-	breaker    *circuitbreaker.Breaker
-	executor   *executor.Executor
-	checker    *permission.Checker
-	tracer     *trace.Logger
-	cfg        types.AgentConfig
-	llmCfg     types.LLMConfig
-	memCfg     types.MemoryConfig
+	adapter      *llm.Adapter
+	registry     *tools.ToolRegistry
+	history      *memory.HistoryManager
+	compressor   *memory.Compressor
+	breaker      *circuitbreaker.Breaker
+	executor     *executor.Executor
+	checker      *permission.Checker
+	tracer       *trace.Logger
+	sessionStore *session.Store
+	cfg          types.AgentConfig
+	llmCfg       types.LLMConfig
+	memCfg       types.MemoryConfig
 }
 
 func NewReActAgent(
@@ -87,6 +89,7 @@ func NewReActAgent(
 	exec *executor.Executor,
 	checker *permission.Checker,
 	tracer *trace.Logger,
+	sessionStore *session.Store,
 	cfg types.AgentConfig,
 	llmCfg types.LLMConfig,
 	memCfg types.MemoryConfig,
@@ -95,17 +98,18 @@ func NewReActAgent(
 	registry.Register(&FinishTool{BaseTool: types.BaseTool{ReadOnly: true}})
 
 	return &ReActAgent{
-		adapter:    adapter,
-		registry:   registry,
-		history:    history,
-		compressor: compressor,
-		breaker:    breaker,
-		executor:   exec,
-		checker:    checker,
-		tracer:     tracer,
-		cfg:        cfg,
-		llmCfg:     llmCfg,
-		memCfg:     memCfg,
+		adapter:      adapter,
+		registry:     registry,
+		history:      history,
+		compressor:   compressor,
+		breaker:      breaker,
+		executor:     exec,
+		checker:      checker,
+		tracer:       tracer,
+		sessionStore: sessionStore,
+		cfg:          cfg,
+		llmCfg:       llmCfg,
+		memCfg:       memCfg,
 	}
 }
 
@@ -236,12 +240,49 @@ func (a *ReActAgent) GetHistory() []types.Message {
 	return a.history.GetMessages()
 }
 
-func (a *ReActAgent) SaveSession(_ string) (string, error) {
-	return "", fmt.Errorf("session save not available: add session_dir to config.yaml memory.l2_enabled")
+func (a *ReActAgent) SaveSession(name string) (string, error) {
+	if a.sessionStore == nil {
+		return "", fmt.Errorf("session store not configured")
+	}
+
+	messages := a.history.GetMessages()
+	configSnapshot := map[string]any{
+		"model":     a.llmCfg.Model,
+		"max_steps": float64(a.cfg.MaxSteps),
+	}
+
+	toolsList := a.registry.List()
+	toolHash := session.ComputeToolHash(toolsList)
+
+	return a.sessionStore.Save(name, messages, configSnapshot, toolHash, nil)
 }
 
-func (a *ReActAgent) LoadSession(_ string, _ bool) error {
-	return fmt.Errorf("session load not available: add session_dir to config.yaml memory.l2_enabled")
+func (a *ReActAgent) LoadSession(path string, checkConsistency bool) error {
+	if a.sessionStore == nil {
+		return fmt.Errorf("session store not configured")
+	}
+
+	sessionData, result, err := a.sessionStore.Load(
+		path, checkConsistency,
+		a.llmCfg.Model, a.cfg.MaxSteps,
+		session.ComputeToolHash(a.registry.List()),
+	)
+	if err != nil {
+		return err
+	}
+
+	if result != nil && len(result.Warnings) > 0 {
+		for _, w := range result.Warnings {
+			fmt.Printf("[session] 警告: %s\n", w)
+		}
+	}
+
+	a.history.Clear()
+	for _, msg := range sessionData.Messages {
+		a.history.Add(msg)
+	}
+
+	return nil
 }
 
 func (a *ReActAgent) RunAsSubAgent(_ string, _ int) (types.SubAgentResult, error) {
