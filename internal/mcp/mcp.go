@@ -39,6 +39,7 @@ type MCPAdapter struct {
 	tools   map[string]MCPToolInfo
 	servers map[string]*exec.Cmd
 	stdins  map[string]io.WriteCloser
+	stdouts map[string]*bufio.Scanner
 }
 
 func NewMCPAdapter(configs []MCPServerConfig) *MCPAdapter {
@@ -47,6 +48,7 @@ func NewMCPAdapter(configs []MCPServerConfig) *MCPAdapter {
 		tools:   make(map[string]MCPToolInfo),
 		servers: make(map[string]*exec.Cmd),
 		stdins:  make(map[string]io.WriteCloser),
+		stdouts: make(map[string]*bufio.Scanner),
 	}
 }
 
@@ -87,6 +89,7 @@ func (m *MCPAdapter) connectStdio(cfg MCPServerConfig) error {
 
 	m.servers[cfg.Name] = cmd
 	m.stdins[cfg.Name] = stdin
+	m.stdouts[cfg.Name] = bufio.NewScanner(stdout)
 
 	initReq := map[string]any{
 		"jsonrpc": "2.0",
@@ -161,9 +164,10 @@ func (m *MCPAdapter) ListTools() []MCPToolInfo {
 func (m *MCPAdapter) Execute(serverName, toolName string, params map[string]any) types.ToolResponse {
 	m.mu.RLock()
 	stdin, ok := m.stdins[serverName]
+	scanner, scannerOk := m.stdouts[serverName]
 	m.mu.RUnlock()
 
-	if !ok {
+	if !ok || !scannerOk {
 		return types.NewErrorResponse(types.ErrUnknown, fmt.Sprintf("mcp server %s not connected", serverName), "")
 	}
 
@@ -177,12 +181,29 @@ func (m *MCPAdapter) Execute(serverName, toolName string, params map[string]any)
 		},
 	}
 	reqData, _ := json.Marshal(req)
-	stdin.Write(reqData)
-	stdin.Write([]byte("\n"))
+	_, err := stdin.Write(append(reqData, '\n'))
+	if err != nil {
+		return types.NewErrorResponse(types.ErrNetworkError, fmt.Sprintf("mcp write failed: %v", err), "")
+	}
 
+	if !scanner.Scan() {
+		return types.NewErrorResponse(types.ErrNetworkError, "mcp server returned no response", "")
+	}
+
+	var resp map[string]any
+	if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+		return types.NewErrorResponse(types.ErrUnknown, fmt.Sprintf("mcp parse error: %v", err), string(scanner.Bytes()))
+	}
+
+	if errObj, ok := resp["error"]; ok {
+		return types.NewErrorResponse(types.ErrUnknown, fmt.Sprintf("mcp error: %v", errObj), "")
+	}
+
+	result, _ := json.Marshal(resp["result"])
 	return types.ToolResponse{
 		Status: types.ToolSuccess,
-		Text:   fmt.Sprintf("mcp tool %s/%s executed", serverName, toolName),
+		Text:   string(result),
+		Data:   resp["result"],
 	}
 }
 
@@ -200,5 +221,9 @@ func (m *MCPAdapter) Shutdown() {
 	for name, w := range m.stdins {
 		w.Close()
 		delete(m.stdins, name)
+	}
+
+	for name := range m.stdouts {
+		delete(m.stdouts, name)
 	}
 }
