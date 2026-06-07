@@ -21,22 +21,7 @@ func NewReflectionAgent(adapter *llm.Adapter, history *memory.HistoryManager, cf
 	return &ReflectionAgent{adapter: adapter, history: history, cfg: cfg}
 }
 
-const (
-	reflectionGeneratePrompt = `你是一个代码生成器。根据用户的需求生成代码。只输出代码，不解释。`
-	reflectionCriticPrompt   = `你是一个代码审查者。批判性地审视以下代码，列出具体问题和改进建议。
-
-如果代码已经足够好，回复 "无需改进"。
-
-代码:
-%s`
-	reflectionRefinePrompt = `根据以下批评意见改进代码。只输出改进后的代码，不解释。
-
-原代码:
-%s
-
-批评意见:
-%s`
-)
+const reflectionGeneratePrompt = `你是一个代码生成器。根据用户的需求生成代码。只输出代码，不解释。`
 
 func (r *ReflectionAgent) Run(input string, opts *types.RunOptions) (types.RunResult, error) {
 	maxSteps := r.cfg.MaxSteps
@@ -59,25 +44,41 @@ func (r *ReflectionAgent) Run(input string, opts *types.RunOptions) (types.RunRe
 	r.history.Add(types.NewAssistantMessage(generated))
 
 	for iteration := 0; iteration < maxSteps; iteration++ {
-		criticPrompt := fmt.Sprintf(reflectionCriticPrompt, generated)
-		criticResp, err := r.adapter.Invoke(context.Background(), []types.Message{types.NewUserMessage(criticPrompt)})
+		// 用 LLM 判断代码是否还需要改进
+		judgePrompt := fmt.Sprintf(`审查以下代码。如果代码已经满足需求、没有明显问题，回复 "PASS"。如果有改进空间，回复 "NEEDS_WORK" 并说明问题。
+
+代码:
+%s
+
+原始需求:
+%s`, generated, input)
+
+		judgeResp, err := r.adapter.Invoke(context.Background(), []types.Message{types.NewUserMessage(judgePrompt)})
 		if err != nil {
 			return types.RunResult{Output: generated, Steps: iteration + 1, TotalTokens: r.history.TotalTokens()}, nil
 		}
 
-		feedback := criticResp.Content
-
-		if strings.Contains(feedback, "无需改进") || strings.Contains(feedback, "no improvement") {
+		judgment := strings.TrimSpace(judgeResp.Content)
+		if strings.HasPrefix(judgment, "PASS") || !strings.Contains(judgment, "NEEDS_WORK") {
 			return types.RunResult{Output: generated, Steps: iteration + 1, TotalTokens: r.history.TotalTokens()}, nil
 		}
 
-		refinePrompt := fmt.Sprintf(reflectionRefinePrompt, generated, feedback)
+		// 基于 LLM 判断进行改进
+		refinePrompt := fmt.Sprintf(`根据以下反馈改进代码。只输出改进后的代码，不解释。
+
+原代码:
+%s
+
+反馈:
+%s`, generated, judgment)
+
 		refineResp, err := r.adapter.Invoke(context.Background(), []types.Message{types.NewUserMessage(refinePrompt)})
 		if err != nil {
 			return types.RunResult{Output: generated, Steps: iteration + 1, TotalTokens: r.history.TotalTokens()}, nil
 		}
 
 		generated = refineResp.Content
+		r.history.Add(types.NewAssistantMessage(generated))
 	}
 
 	return types.RunResult{Output: generated, Steps: maxSteps, TotalTokens: r.history.TotalTokens()}, nil
