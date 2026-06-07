@@ -25,10 +25,10 @@ type PlanSolveAgent struct {
 	adapter  *llm.Adapter
 	history  *memory.HistoryManager
 	cfg      types.AgentConfig
-	executor func(input string) (string, error)
+	executor types.Agent
 }
 
-func NewPlanSolveAgent(adapter *llm.Adapter, history *memory.HistoryManager, cfg types.AgentConfig, executor func(string) (string, error)) *PlanSolveAgent {
+func NewPlanSolveAgent(adapter *llm.Adapter, history *memory.HistoryManager, cfg types.AgentConfig, executor types.Agent) *PlanSolveAgent {
 	return &PlanSolveAgent{adapter: adapter, history: history, cfg: cfg, executor: executor}
 }
 
@@ -36,7 +36,7 @@ func (p *PlanSolveAgent) Run(input string, opts *types.RunOptions) (types.RunRes
 	p.history.Add(types.NewUserMessage(input))
 
 	planPrompt := fmt.Sprintf(`将以下任务分解为步骤。返回 JSON 格式：
-{"steps": [{"id": "1", "description": "步骤描述", "depends_on": []}, ...]}
+	{"steps": [{"id": "1", "description": "步骤描述", "depends_on": []}, ...]}
 
 任务: %s
 
@@ -67,11 +67,11 @@ func (p *PlanSolveAgent) Run(input string, opts *types.RunOptions) (types.RunRes
 			}
 		}
 
-		output, err := p.executor(step.Description)
+		output, err := p.executor.Run(step.Description, &types.RunOptions{MaxSteps: 5})
 		if err != nil {
 			results = append(results, fmt.Sprintf("[%s] 失败: %v", step.ID, err))
 		} else {
-			results = append(results, fmt.Sprintf("[%s] %s", step.ID, output))
+			results = append(results, fmt.Sprintf("[%s] %s", step.ID, output.Output))
 			completed[step.ID] = true
 		}
 	}
